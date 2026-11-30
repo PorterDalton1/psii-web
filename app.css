@@ -122,6 +122,7 @@ p { margin: 0 0 10px; }
 .error { color: #ff8a80; }
 a { color: var(--accent); }
 code { font-size: 12px; word-break: break-all; color: var(--text); }
+ul { margin: 0 0 10px; padding-left: 20px; }
 section { padding: 12px 0; border-top: 1px solid var(--border); }
 
 .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }

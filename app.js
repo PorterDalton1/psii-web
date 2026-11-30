@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const VERSION = '656bc44-202611301505';
+const VERSION = '14f44bf-202611301540';
 
 // libretro joypad bits; PicoDrive maps Y -> Mega Drive A, B -> B, A -> C
 const BTN = { B: 1 << 0, Y: 1 << 1, START: 1 << 3, UP: 1 << 4, DOWN: 1 << 5, LEFT: 1 << 6, RIGHT: 1 << 7, A: 1 << 8 };
@@ -820,7 +820,9 @@ function installHint() {
 
 function openFiles() {
   game.paused = true;
-  $('files-rom').textContent = game.rom ? `${game.rom.fileName}: ${game.rom.name}` : '';
+  $('files-rom').textContent = !game.rom ? '' : `${game.rom.fileName}: ${game.rom.name}` +
+    (game.rom.builtFrom ? `. Built from ${game.rom.builtFrom} with FlamePurge's PSII Improvement patches ` +
+      '(and this project\'s 0.75x encounters, 1.25x rewards).' : '');
   $('files-sram').textContent = game.sramStatus;
   $('files-install').textContent = installHint();
   $('files-version').textContent = `PSII Web ${VERSION}`;
@@ -894,8 +896,88 @@ function askForRom(problem = '') {
     <p>Choose your copy of the ROM to start. It stays on this device: nothing is uploaded.</p>
     <p class="hint">Made for <code>Phantasy Star II fixed (0.75x encounters, 1.25x rewards).md</code>
     (PSII Improvement v4.5, SHA-1 <code>00b421179aecd7141a3d204e649c1ff84c2f6578</code>).
-    PSII Improvement v4.5 and the original Rev A also work.</p>
+    The original <code>Phantasy Star II (USA, Europe) (Rev A)</code> works too: the app then builds
+    that version from it, with FlamePurge's PSII Improvement patches.</p>
     <div class="row buttons"><button id="start-pick">Choose ROM file</button></div>`);
+}
+
+const EXPECTED_FILE = 'Phantasy Star II fixed (0.75x encounters, 1.25x rewards).md';
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+function patchFirstStep(data) { return withBytes(data, (p, n) => M._wh_patch_first_step(p, n)); }
+function patchInfo(i) {
+  return { file: M.UTF8ToString(M._wh_patch_info(i, 0)), what: M.UTF8ToString(M._wh_patch_info(i, 1)),
+    who: M.UTF8ToString(M._wh_patch_info(i, 2)) };
+}
+
+/* Builds the ROM this app is made for from an earlier build (the original Rev A, or an
+ * earlier PSII Improvement build): the patch files come with the site (patches/), the
+ * work is done by source/frontend/rom_patch.c, and every step is checked by SHA-1. */
+async function buildRom(data, step, progress) {
+  const cap = 4 << 20;
+  const rom = M._malloc(cap), sizePtr = M._malloc(4), msg = M._malloc(256);
+  try {
+    M.HEAPU8.set(data, rom);
+    new Uint32Array(M.HEAPU8.buffer, sizePtr, 1)[0] = data.length;
+    for (let i = step; i < M._wh_patch_steps(); i++) {
+      const info = patchInfo(i);
+      progress(`${info.what}, by ${info.who}...`);
+      const res = await fetch(`patches/${info.file}`);
+      if (!res.ok) throw new Error(`Could not download the patch ${info.file} (are you online?).`);
+      const ips = new Uint8Array(await res.arrayBuffer());
+      const ok = withBytes(ips, (p, n) => M._wh_patch_apply(i, rom, sizePtr, cap, p, n, msg, 256));
+      if (!ok) throw new Error(M.UTF8ToString(msg));
+    }
+    const size = new Uint32Array(M.HEAPU8.buffer, sizePtr, 1)[0];
+    const out = new Uint8Array(M.HEAPU8.buffer, rom, size).slice();
+    const id = identify(out);
+    if (!id || !id.expected) throw new Error('The patched ROM came out wrong.');
+    return out;
+  } finally {
+    M._free(rom); M._free(sizePtr); M._free(msg);
+  }
+}
+
+/* For the original game (or an earlier PSII Improvement build): offers to build the version
+ * this app is made for, saying who made each patch. Resolves to the ROM to play, or null. */
+function offerPatch(fileName, data, id) {
+  const step = patchFirstStep(data);
+  if (id.expected || step < 0) return Promise.resolve({ fileName, data, ...id });
+  const steps = [];
+  for (let i = step; i < M._wh_patch_steps(); i++) steps.push(patchInfo(i));
+  const flame = steps.some(s => s.who === 'FlamePurge');
+  startScreen(`<p><b>Found:</b> ${esc(id.name)} <span class="hint">(${esc(fileName)})</span></p>
+    <p>This app is made for PSII Improvement, a fan-made update of Phantasy Star II. It can build it from
+    your ROM now. Your file is not changed.</p>
+    <p>The patches, in order:</p>
+    <ul>${steps.map(s => `<li>${esc(s.what)}, by ${esc(s.who)}</li>`).join('')}</ul>
+    ${flame ? `<p class="hint">The patches by FlamePurge are FlamePurge's work, with contributions from others
+    credited in <a href="patches/PSII_Improvement_v45.txt" target="_blank" rel="noopener">its readme</a>.
+    The author of PSII Web did not make them; they come with this app unmodified, as FlamePurge's terms
+    allow for non-commercial use.</p>` : ''}
+    <p class="hint" id="patch-status"></p>
+    <div class="row buttons"><button class="secondary" id="patch-skip">Play this ROM as it is</button>
+    <button id="patch-build">Build and play</button></div>`);
+  return new Promise(resolve => {
+    $('patch-skip').addEventListener('click', () => resolve({ fileName, data, ...id, declinedPatch: true }));
+    $('patch-build').addEventListener('click', async () => {
+      $('patch-build').disabled = $('patch-skip').disabled = true;
+      try {
+        const out = await buildRom(data, step, text => { $('patch-status').textContent = `Building: ${text}`; });
+        resolve({ fileName: EXPECTED_FILE, data: out, ...identify(out), builtFrom: fileName });
+      } catch (e) {
+        $('patch-status').innerHTML = `<span class="error">${esc(e.message || e)}</span>`;
+        $('patch-build').disabled = $('patch-skip').disabled = false;
+      }
+    });
+  });
+}
+
+/* Keeps the ROM to play (with how it was made) and starts it. */
+async function useRom(rom) {
+  await store.set('rom', { fileName: rom.fileName, data: rom.data, builtFrom: rom.builtFrom || null,
+    declinedPatch: !!rom.declinedPatch });
+  await startGame(rom);
 }
 
 $('file-rom').addEventListener('change', async e => {
@@ -910,9 +992,14 @@ $('file-rom').addEventListener('change', async e => {
     else askForRom(`${file.name} is not a known Phantasy Star II build.`);
     return;
   }
-  await store.set('rom', { fileName: file.name, data });
-  if (game.running) { await flushAll(); location.reload(); return; } // a new ROM: start afresh
-  await startGame({ fileName: file.name, data, ...id });
+  if (game.running) { // a new ROM: start afresh (offering to build PSII Improvement from it)
+    await store.set('rom', { fileName: file.name, data });
+    await flushAll();
+    location.reload();
+    return;
+  }
+  const rom = await offerPatch(file.name, data, id);
+  if (rom) await useRom(rom);
 });
 
 async function startGame(rom) {
@@ -978,6 +1065,7 @@ async function main() {
   const rom = await store.get('rom');
   const id = rom && identify(rom.data);
   if (!id) { askForRom(rom ? 'The saved ROM is not a known build any more.' : ''); return; }
+  if (!rom.declinedPatch && !id.expected) { await useRom(await offerPatch(rom.fileName, rom.data, id)); return; }
   await startGame({ ...rom, ...id });
 }
 
