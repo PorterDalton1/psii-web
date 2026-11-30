@@ -1,0 +1,18 @@
+{
+  "name": "PSII Web: Phantasy Star II with a live map",
+  "short_name": "PSII",
+  "description": "Phantasy Star II in your browser, with a live map and party screen beside the game.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
+  "orientation": "any",
+  "background_color": "#121622",
+  "theme_color": "#121622",
+  "categories": ["games"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>PSII Web</title>
+<meta name="description" content="Phantasy Star II in your browser, with a live map and party screen beside the game.">
+<meta name="theme-color" content="#121622">
+<meta name="color-scheme" content="dark">
+<!-- installed on a home screen: full screen, no browser bars -->
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="PSII">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="game" width="320" height="224" aria-label="The game"></canvas>
+  <canvas id="hud" width="320" height="240" aria-label="Map and party"></canvas>
+  <div id="pad" hidden>
+    <div class="dpad" id="dpad"><div class="arm up"></div><div class="arm down"></div><div class="arm left"></div><div class="arm right"></div><div class="hub"></div></div>
+    <div class="btn" id="btn-a">A</div>
+    <div class="btn" id="btn-b">B</div>
+    <div class="btn" id="btn-c">C</div>
+    <div class="btn start" id="btn-start">START</div>
+  </div>
+</div>
+
+<div id="sheet-start" class="sheet">
+  <div class="card">
+    <img src="icons/icon-192.png" alt="" class="logo">
+    <h1>PSII Web</h1>
+    <p class="lead">Phantasy Star II in your browser, with a live map and your party beside the game.</p>
+    <div id="start-body"><p>Loading...</p></div>
+    <p class="hint" id="install-hint"></p>
+    <p class="hint"><a href="licenses.html" target="_blank" rel="noopener">Licences and source code</a></p>
+  </div>
+</div>
+
+<div id="sheet-note" class="sheet" hidden>
+  <div class="card">
+    <h2 id="note-title">New note</h2>
+    <p class="hint" id="note-hint">A hint, a goal, anything to remember.</p>
+    <textarea id="note-text" maxlength="200" rows="4" autocomplete="off" autocapitalize="sentences" spellcheck="true"></textarea>
+    <div class="row"><span class="hint" id="note-count">0/200</span></div>
+    <div class="row buttons">
+      <button id="note-cancel" class="secondary">Cancel</button>
+      <button id="note-save">Save</button>
+    </div>
+  </div>
+</div>
+
+<div id="sheet-files" class="sheet" hidden>
+  <div class="card wide">
+    <h2>Files and settings</h2>
+    <section>
+      <h3>ROM</h3>
+      <p id="files-rom"></p>
+      <button id="files-change-rom" class="secondary">Choose another ROM</button>
+    </section>
+    <section>
+      <h3>Saves</h3>
+      <p class="hint">Battery save: <span id="files-sram"></span>. These files are the 3DS and desktop versions' own: copy them between devices to carry on a game.</p>
+      <div class="row wrap">
+        <button data-export="psii.srm" class="secondary">Battery save (psii.srm)</button>
+        <button data-export="psii.map" class="secondary">Explored map (psii.map)</button>
+        <button data-export="notes.txt" class="secondary">Notes (notes.txt)</button>
+      </div>
+      <div class="row wrap">
+        <button id="files-import">Import a file...</button>
+      </div>
+      <p class="hint">Import takes a battery save from any Mega Drive emulator (.srm, .sav), a psii.map or a notes.txt.</p>
+    </section>
+    <section>
+      <h3>Touch controls</h3>
+      <div class="seg" id="seg-touch"><button data-v="auto">Automatic</button><button data-v="on">On</button><button data-v="off">Off</button></div>
+    </section>
+    <section>
+      <h3>Game picture</h3>
+      <div class="seg" id="seg-picture"></div>
+    </section>
+    <section>
+      <h3>Sound</h3>
+      <div class="row"><input type="range" id="volume" min="0" max="100" step="5"><span id="volume-text"></span></div>
+    </section>
+    <section id="files-fullscreen-section">
+      <button id="files-fullscreen" class="secondary">Full screen</button>
+    </section>
+    <p class="hint" id="files-install"></p>
+    <p class="hint"><span id="files-version"></span> &middot; <a href="licenses.html" target="_blank" rel="noopener">Licences and source code</a></p>
+    <div class="row buttons"><button id="files-close">Close</button></div>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+<input type="file" id="file-rom" hidden>
+<input type="file" id="file-import" hidden>
+<script src="psii.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

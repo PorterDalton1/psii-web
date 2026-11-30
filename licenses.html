@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PSII Web: licences and source code</title>
+<style>
+body { margin: 0 auto; max-width: 760px; padding: 24px 16px 48px; background: #121622; color: #e8ecf4;
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+a { color: #e3c14b; }
+h1 { font-size: 24px; } h2 { font-size: 18px; margin-top: 28px; color: #e3c14b; }
+pre { white-space: pre-wrap; background: #06080e; border: 1px solid #3a4a7a; border-radius: 8px; padding: 12px;
+  font-size: 12px; line-height: 1.4; }
+.dim { color: #9aa6c4; }
+</style>
+</head>
+<body>
+<h1>PSII Web: licences and source code</h1>
+<p><a href="./">Back to the game</a></p>
+
+<h2>Source code</h2>
+<p>This site is built from the PSII 3DS project (version 656bc44-202611301505) with the PicoDrive emulator. Their
+complete source code, as built:</p>
+<ul>
+<li><a href="source/psii-3ds-source.tar.gz">psii-3ds-source.tar.gz</a>: this project (435 KB). Build
+with <code>web/emk</code>, as its <code>web/README.md</code> explains.</li>
+<li><a href="source/picodrive-source.tar.gz">picodrive-source.tar.gz</a>: PicoDrive, commit
+<code>1890c2932234c9d30f4cd3851d02228baae8f09e</code> of <a href="https://github.com/libretro/picodrive">libretro/picodrive</a>, with
+its dependencies (6890 KB). It is unmodified.</li>
+</ul>
+<p>Like PicoDrive, this site is free and non-commercial.</p>
+
+<h2>The game</h2>
+<p>Phantasy Star II is &copy; SEGA. This site contains no game data and no SEGA artwork: you choose your
+own copy of the ROM, which stays in your browser and is never uploaded.</p>
+
+<h2>PicoDrive</h2>
+<p>The emulator inside this site (<code>psii.wasm</code>). Its licence:</p>
+<pre> Redistribution and use of this code or any derivative works are permitted
+ provided that the following conditions are met:
+
+ * Redistributions may not be sold, nor may they be used in a commercial
+ product or activity.
+
+ * Redistributions that are modified from the original source must include the
+ complete source code, including the source code for all components used by a
+ binary built from the modified sources. However, as a special exception, the
+ source code distributed need not include anything that is normally distributed
+ (in either source or binary form) with the major components (compiler, kernel,
+ and so on) of the operating system on which the executable runs, unless that
+ component itself accompanies the executable.
+
+ * Redistributions must reproduce the above copyright notice, this list of
+ conditions and the following disclaimer in the documentation and/or other
+ materials provided with the distribution.
+
+ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS &quot;AS IS&quot;
+ AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+ IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+ LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+ POSSIBILITY OF SUCH DAMAGE.</pre>
+<p>Its authors (PicoDrive's <code>AUTHORS</code> file):</p>
+<pre>notaz
+core, 32X emulation, CD code, ARM asm renderers, dynamic recompilers,
+Pandora, GPH device, PSP, Gizmondo ports, CPU core hacks
+lots of additional coding (see changeLog).
+Homepage: http://notaz.gp2x.de/
+
+irixxxx
+improvements to dynamic recompilers, 32X emulation, ARM asm, sound, VDP,
+platforms (GPH, PSP, generic linux), added SG-1000 and Game Gear support,
+fixed a lot of bugs (and probably added more new bugs), cleaned up stuff,
+probably more that I&#x27;ve already forgotten.
+
+fDave
+project starter
+Cyclone 68000 core and PicoDrive core itself
+
+Chui
+FAME/C 68k interpreter core
+(based on C68K by Stephane Dallongeville)
+
+Stephane Dallongeville (written), NJ (optimized)
+CZ80 Z80 interpreter core
+
+Reesy &amp; FluBBa
+DrZ80, the Z80 interpreter written in ARM assembly.
+Homepage: http://reesy.gp32x.de/ (defunct)
+
+Tatsuyuki Satoh, Jarek Burczynski, MAME development
+software implementation of Yamaha FM sound generator
+
+MAME development
+Texas Instruments SN76489 / SN76496 programmable tone/noise generator
+Homepage: http://www.mame.net/
+
+Eke-Eke
+CD graphics processor and CD controller implementation (from Genesis Plus GX)
+
+Additional thanks
+-----------------
+
+* Charles MacDonald (http://cgfm2.emuviews.com/) for old but still very useful
+  info about genesis hardware.
+* Steve Snake for all that he has done for Genesis emulation scene.
+* Stephane Dallongeville for writing Gens and making it open source.
+* Tasco Deluxe for his reverse engineering work on SVP and some mappers.
+* Bart Trzynadlowski for his SSFII and 68000 docs.
+* Haze for his research (http://mamedev.emulab.it/haze/).
+* Lordus, Exophase and Rokas for various ideas.
+* Nemesis for his YM2612, VDP research and docs.
+* Eke-Eke for sharing the knowledge and his work on Genesis Plus GX.
+* Many posters at spritesmind.net forums for valuable information.
+* Mark and Jean-loup for zlib library.
+* ketchupgun for the skin.
+* GP2X specific help: rlyeh, Squidge, Dzz, A_SN, Alex and GP32X posters.
+* Gizmondo code: Kingcdr, Reesy, jens.l (for the device itself)
+* Hardware: craigix (GP2X), EvilDragon (Wiz, Caanoo, Pandora, ...)
+  and jens.l (Gizmondo)
+* Paul Cercueil for OpenDingux port.
+* Inder for some graphics.
+* squarepusher for some libretro fixes
+* Hiroshica for support of japanese Mark-III extended YM2413 sound
+* Anyone else I forgot. Let me know if it&#x27;s you.</pre>
+
+<h2>Other parts</h2>
+<ul>
+<li><b>libretro-common</b> (the PNG decoder, file and string helpers built with PicoDrive): each file
+under its own licence statement, a permissive MIT-style licence, in the PicoDrive archive.</li>
+<li><b>zlib</b> (inside PicoDrive): the zlib licence, in the PicoDrive archive.</li>
+<li><b>HUD font</b>: from <a href="https://github.com/dhepper/font8x8">font8x8</a> by Daniel Hepper,
+public domain, based on the public-domain IBM VGA font.</li>
+<li><b>Map names and buildings</b>: the map ID list, event-list format and building IDs follow lory1990's
+Phantasy Star II disassembly.</li>
+<li><b>PSII Improvement</b> by FlamePurge: the descriptions of techniques and equipment are based on its
+appendices. Its patches and ROMs are not part of this site.</li>
+<li><b>This project's code</b>: distributed on the same terms as PicoDrive above (free, non-commercial,
+with its source).</li>
+</ul>
+<p class="dim">THE SOFTWARE ON THIS SITE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.</p>
+</body>
+</html>
