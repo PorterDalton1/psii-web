@@ -1,27 +1,50 @@
 /*
  * PSII Web: Phantasy Star II in the browser, with the 3DS build's map and party screen.
  *
- * psii.wasm holds the emulator (PicoDrive), the libretro host and the HUD, built from the
- * same C sources as the 3DS app (web/src/web_host.c is its API). This file is the
- * platform: page layout for phones (portrait and landscape) and computers, touch
- * controls, keyboard and gamepads, sound, and files kept in the browser (IndexedDB).
- * Nothing leaves the device: the ROM is read from a file the player picks.
+ * psii.wasm holds the same C code the 3DS and desktop versions run (mk/sources.mk): the
+ * emulator (PicoDrive), the HUD, and the session around them, which decides when the
+ * battery save, explored map and notes are written, handles save states and imports, and
+ * resamples the sound. Its API is source/core/api/psii_api.h (the pa_* functions). This
+ * file is the platform: page layout for phones (portrait and landscape) and computers,
+ * touch controls, keyboard and gamepads, the sound card, and files kept in the browser
+ * (IndexedDB). Nothing leaves the device: the ROM is read from a file the player picks.
  */
 'use strict';
 
-const VERSION = '14f44bf-202611301540';
+const VERSION = '5d6bafe-202612091637';
 
 // libretro joypad bits; PicoDrive maps Y -> Mega Drive A, B -> B, A -> C
 const BTN = { B: 1 << 0, Y: 1 << 1, START: 1 << 3, UP: 1 << 4, DOWN: 1 << 5, LEFT: 1 << 6, RIGHT: 1 << 7, A: 1 << 8 };
 const MD = { A: BTN.Y, B: BTN.B, C: BTN.A, START: BTN.START };
 
-// HUD requests (source/hud/hud.h)
-const ACT = { CYCLE_SCALE: 1, SAVE_STATE: 2, LOAD_STATE: 4, QUIT: 8, SETTINGS_CHANGED: 16, IMPORT_SAVE: 32,
-  NOTE_INPUT: 64, NOTES_CHANGED: 128 };
+// the session's requests (PSII_REQ_* in source/core/app/psii_app.h) and what a frame did
+const REQ = { SETTINGS: 1, CYCLE_SCALE: 2, IMPORT_SAVE: 4, NOTE_INPUT: 8, QUIT: 16, FULLSCREEN: 32,
+  AUDIO_RESYNC: 64, NOTICE: 128 };
+const FRAME = { VIDEO: 1, HUD: 2 };
+// pa_frame's input flags (PA_IN_* in source/core/api/psii_api.h)
+const IN = { TOUCHING: 1, STYLE: 2, MENU: 4, NOTES: 8, PARTY: 16, ZOOM: 32, RUN: 64 };
 const TEXT = { SCALE: 0, STATE: 1, DIAG1: 2, DIAG2: 3 };
+// the HUD's texts for the browser (PA_TEXT_* in psii_api.h)
+const CONFIG = { APP_NAME: 0, HELP: 1, SCALE_LABEL: 2, QUIT_LABEL: 3 };
+const HELP = [
+  'On a phone: the D-pad, A, B, C and START',
+  'buttons on the screen. Keyboard: arrows,',
+  'Z X C for A B C, Enter for START.',
+  'Esc: menu. Gamepads work too.',
+  '',
+  'Menu > Files and settings: your ROM, saves,',
+  'touch controls, full screen.',
+  '',
+  'Map: tap to zoom, drag to look around,',
+  'arrows to see other floors of a dungeon',
+];
 
 const PICTURES = ['4:3', '4:3 smooth', 'square pixels', 'pixel-exact'];
-const HUD_W = 320, HUD_H = 240;
+const HUD_W = 320, HUD_H = 240; // the smallest the map screen is laid out for (the 3DS's), logical pixels
+// The map screen's canvas: device pixels, and the whole-number UI scale it is drawn at
+// (hud_set_layout). Its layout follows the logical size: a row of four party cards under
+// a wide map, two by two in a narrow panel.
+const hud = { w: HUD_W, h: HUD_H, s: 1, drawing: false };
 
 const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -32,8 +55,13 @@ const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) ||
 
 /* ------------------------------------------------------------------ storage */
 
+/* Files are kept in IndexedDB, with a copy in memory of the session's own (the battery save,
+ * explored map, notes, save state, backups): the session reads and writes those while the
+ * game runs (pa_set_storage), and IndexedDB's writes finish in the background. */
 const store = {
   db: null,
+  files: new Map(), // name -> Uint8Array
+  cached: key => key !== 'rom' && key !== 'settings',
   open() {
     return new Promise((resolve, reject) => {
       const req = indexedDB.open('psii-web', 1);
@@ -51,8 +79,17 @@ const store = {
     });
   },
   get(key) { return this.tx('readonly', s => s.get(key)); },
-  set(key, value) { return this.tx('readwrite', s => s.put(value, key)); },
-  del(key) { return this.tx('readwrite', s => s.delete(key)); },
+  set(key, value) {
+    if (this.cached(key)) this.files.set(key, typeof value === 'string' ? new TextEncoder().encode(value) : value);
+    return this.tx('readwrite', s => s.put(value, key));
+  },
+  del(key) { this.files.delete(key); return this.tx('readwrite', s => s.delete(key)); },
+  async preload() {
+    for (const key of ['psii.srm', 'psii.map', 'notes.txt', 'psii.state']) {
+      const v = await this.get(key);
+      if (v) this.files.set(key, typeof v === 'string' ? new TextEncoder().encode(v) : v);
+    }
+  },
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -64,11 +101,6 @@ function toast(text, ms = 2200) {
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, ms);
-}
-
-function stamp() {
-  const d = new Date(), p = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
 function readFile(file) {
@@ -102,7 +134,6 @@ async function exportFile(name, data, type = 'application/octet-stream') {
 /* ------------------------------------------------------------------ the module */
 
 let M = null;   // the Emscripten module
-let romTag = null;
 let settings = { touch: 'auto', picture: '4:3', style: 0, volume: 80 };
 
 function cstr(s) {
@@ -118,24 +149,48 @@ function withBytes(bytes, fn) {
   try { return fn(p, bytes.length); } finally { M._free(p); }
 }
 
-function setText(slot, s) {
+function withString(s, fn) {
   const p = cstr(s);
-  M._wh_hud_set_text(slot, p);
-  M._free(p);
+  try { return fn(p); } finally { M._free(p); }
 }
+
+function setText(slot, s) { withString(s, p => M._pa_hud_set_text(slot, p)); }
 
 function identify(bytes) {
   const name = M._malloc(128);
-  const r = withBytes(bytes, (p, n) => M._wh_rom_identify(p, n, name, 128));
+  const r = withBytes(bytes, (p, n) => M._pa_rom_identify(p, n, name, 128));
   const label = M.UTF8ToString(name);
   M._free(name);
   return r < 0 ? null : { expected: !(r & 1), improvement: !!(r & 2), name: label };
 }
 
+/* The session's files (psii_storage): reads from the copy in memory, writes to it and to
+ * IndexedDB. A battery save IndexedDB could not keep is tried again a second later. */
+function connectStorage() {
+  const read = M.addFunction((namePtr, buf, cap, exact) => {
+    const data = store.files.get(M.UTF8ToString(namePtr));
+    if (!data || data.length > cap || (exact && data.length !== exact)) return -1;
+    M.HEAPU8.set(data, buf);
+    return data.length;
+  }, 'iiiii');
+  const write = M.addFunction((namePtr, ptr, size) => {
+    const name = M.UTF8ToString(namePtr);
+    const data = M.HEAPU8.slice(ptr, ptr + size);
+    const value = name.endsWith('.txt') ? new TextDecoder().decode(data) : data;
+    store.set(name, value).catch(() => {
+      if (name === 'psii.srm') M._pa_sram_write_failed();
+      toast('Could not save the game in this browser: is its storage full?', 5000);
+    });
+    return 1;
+  }, 'iiii');
+  const log = M.addFunction(msg => console.log('[psii]', M.UTF8ToString(msg)), 'vi');
+  M._pa_set_storage(read, write, log);
+}
+
 /* ------------------------------------------------------------------ sound */
 
 const audio = {
-  ctx: null, node: null, worklet: false, queuedFrames: 0, underruns: 0, frac: 0, coreRate: 44100,
+  ctx: null, node: null, worklet: false, queuedFrames: 0, underruns: 0,
   targetMs: 70, gain: null, starting: false, scriptQueue: [], scriptOff: 0, primed: false,
 
   // On a user gesture (browsers start sound only then).
@@ -197,25 +252,16 @@ const audio = {
   running() { return this.ctx && this.ctx.state === 'running' && this.node; },
   queuedMs() { return this.running() ? this.queuedFrames * 1000 / this.ctx.sampleRate : 0; },
 
-  // One emulated frame's samples (interleaved int16 at the core's rate).
-  push(ptr, frames) {
-    if (!this.running() || !frames) return;
-    const pcm = new Int16Array(M.HEAP16.buffer, ptr, frames * 2);
+  // One emulated frame's samples, resampled by the session (psii_audio.c) for this device:
+  // at its rate, nudged (at most 0.5 %) towards the target queue.
+  push() {
     const q = this.queuedMs();
-    if (q > 250) return; // far ahead (after a stall): drop rather than add lag
-    // resample to the device rate, nudged (at most 0.5 %) towards the target queue
-    let ratio = this.ctx.sampleRate / this.coreRate;
-    ratio *= 1 + 0.005 * clamp((this.targetMs - q) / this.targetMs, -1, 1);
-    const exact = frames * ratio + this.frac;
-    const n = Math.max(1, Math.floor(exact));
-    this.frac = exact - n;
+    if (!this.running() || q > 250) { M._pa_audio_clear(); return; } // far ahead (after a stall): drop
+    const n = M._pa_audio_resample(this.ctx.sampleRate, q, this.targetMs, 1);
+    if (!n) return;
+    const pcm = new Int16Array(M.HEAP16.buffer, M._pa_audio_out(), n * 2);
     const out = new Float32Array(n * 2);
-    const step = (frames - 1) / Math.max(1, n - 1);
-    for (let i = 0; i < n; i++) {
-      const x = i * step, i0 = Math.floor(x), i1 = Math.min(frames - 1, i0 + 1), f = x - i0;
-      out[2 * i] = (pcm[2 * i0] * (1 - f) + pcm[2 * i1] * f) / 32768;
-      out[2 * i + 1] = (pcm[2 * i0 + 1] * (1 - f) + pcm[2 * i1 + 1] * f) / 32768;
-    }
+    for (let i = 0; i < n * 2; i++) out[i] = pcm[i] / 32768;
     if (this.worklet) {
       this.node.port.postMessage({ samples: out }, [out.buffer]);
     } else {
@@ -224,14 +270,15 @@ const audio = {
     this.queuedFrames += n;
   },
 
-  // > 1: the next frame should take longer (sound queue too full), < 1: shorter.
+  // How fast the emulator should run (the session's psii_audio_speed): < 1 when the sound
+  // queue is too full, > 1 when it runs low.
   pace() {
     if (!this.running()) return 1;
-    return 1 - clamp(0.1 * (this.queuedMs() - this.targetMs) / this.targetMs, -0.06, 0.06);
+    return M._pa_audio_speed(this.queuedMs(), this.targetMs);
   },
 
   resync() {
-    this.frac = 0;
+    if (M) M._pa_audio_resync();
     this.queuedFrames = 0;
     if (this.worklet) this.node.port.postMessage({ reset: true });
     this.scriptQueue = []; this.scriptOff = 0; this.primed = false;
@@ -268,8 +315,8 @@ function onKey(e, down) {
   }
   if (!down) return;
   if (e.code === 'Escape') { input.toggleMenu = true; e.preventDefault(); }
-  else if (e.code === 'F2') { e.preventDefault(); stateSave(); }
-  else if (e.code === 'F4') { e.preventDefault(); stateLoad(); }
+  else if (e.code === 'F2') { e.preventDefault(); M._pa_state_save(); handleRequests(M._pa_requests()); }
+  else if (e.code === 'F4') { e.preventDefault(); M._pa_state_load(); handleRequests(M._pa_requests()); }
   else if (e.code === 'F5') { e.preventDefault(); cyclePicture(); }
   else if (e.code === 'F6') { e.preventDefault(); input.toggleStyle = true; }
 }
@@ -297,8 +344,8 @@ function pollGamepads() {
     if (pressed('START')) input.toggleMenu = true;
     if (pressed('LB')) input.toggleStyle = true;
     if (pressed('RB')) cyclePicture();
-    if (pressed('Y')) stateSave();
-    if (pressed('X')) stateLoad();
+    if (pressed('Y')) { M._pa_state_save(); handleRequests(M._pa_requests()); }
+    if (pressed('X')) { M._pa_state_load(); handleRequests(M._pa_requests()); }
   } else {
     // Mega Drive A, B, C on the left, bottom and right face buttons
     if (held.has('X')) mask |= MD.A;
@@ -367,7 +414,7 @@ function updateTouchButtons() {
 
 function hudPoint(e) {
   const r = $('hud').getBoundingClientRect();
-  return { x: Math.round((e.clientX - r.left) * HUD_W / r.width), y: Math.round((e.clientY - r.top) * HUD_H / r.height) };
+  return { x: Math.round((e.clientX - r.left) * hud.w / r.width), y: Math.round((e.clientY - r.top) * hud.h / r.height) };
 }
 
 function onPointerDown(e) {
@@ -450,13 +497,8 @@ function layout() {
     }
     return { w, h };
   };
-  // the HUD: whole device pixels per HUD pixel (crisp font) when that costs little size
-  const fitHud = (bw, bh) => {
-    let s = Math.min(bw / HUD_W, bh / HUD_H);
-    const k = Math.floor(s * dpr);
-    if (k >= 2 && k / dpr >= s * 0.9) s = k / dpr;
-    return { w: HUD_W * s, h: HUD_H * s };
-  };
+  // the map screen fills its box, drawn at the device's own pixels (hudLayout)
+  const fitHud = (bw, bh) => ({ w: Math.floor(bw), h: Math.floor(bh) });
   const place = (el, x, y, w, h) => Object.assign(el.style, { left: `${pl + x}px`, top: `${pt + y}px`, width: `${w}px`, height: `${h}px` });
 
   let g, gx, gy, hd, hx, hy, area = null, dpadArea = null;
@@ -493,6 +535,7 @@ function layout() {
   }
   place(gameCanvas, gx, gy, g.w, g.h);
   place($('hud'), hx, hy, hd.w, hd.h);
+  hudLayout(hd.w, hd.h, dpr);
   gameCanvas.classList.toggle('smooth', settings.picture === '4:3 smooth');
 
   pad.dpad = null;
@@ -519,59 +562,72 @@ function layout() {
   }
 }
 window.addEventListener('resize', () => layout());
+
+/* The map screen's canvas at the device's pixels, and a whole-number UI scale: the largest
+ * that still leaves at least 320 x 240 logical pixels (crisp text, and the more map the
+ * bigger the screen), or one more in a tall side panel that keeps 200 x 400 (the cards two
+ * by two, as in the desktop version), so that text is not tiny on a computer's screen. */
+function hudLayout(cssW, cssH, dpr) {
+  const c = $('hud');
+  const w = clamp(Math.round(cssW * dpr), 1, 4096), h = Math.max(1, Math.round(cssH * dpr));
+  let s = Math.max(1, Math.floor(Math.min(w / HUD_W, h / HUD_H)));
+  if (w / (s + 1) >= 200 && h / (s + 1) >= 400) s++;
+  if (w === hud.w && h === hud.h && s === hud.s && c.width === w) return;
+  c.width = w; c.height = h;
+  Object.assign(hud, { w, h, s });
+  if (!M) return;
+  M._pa_layout(w, h, s);
+  if (game.running && !hud.drawing) hudNow(); // the canvas was cleared: draw it again now
+}
 window.addEventListener('orientationchange', () => setTimeout(layout, 200));
 
 /* ------------------------------------------------------------------ the game */
 
 const game = {
-  running: false, paused: false, rom: null, sramSize: 0, sramSaved: 0, sramSeen: 0, sramChanged: 0,
-  frame: 0, clock: 0, last: 0, framesRun: 0, emuMs: 0, statusFrames: 0, statusStart: 0, sramStatus: 'no battery save yet',
+  running: false, paused: false, rom: null,
+  clock: 0, last: 0, framesRun: 0, emuMs: 0, statusFrames: 0, statusStart: 0,
   gameCtx: null, hudCtx: null,
 };
 
-function hudFrame(touching, x, y) {
-  const style = input.toggleStyle, menu = input.toggleMenu;
+/* One frame of the session (pa_frame): the game unless `run` is false, then the HUD with
+ * the map screen's touch and the toggles pressed since the last frame. */
+function frame(run, buttons = 0) {
+  const t = input.hudTouch;
+  let flags = run ? IN.RUN : 0;
+  if (t) flags |= IN.TOUCHING;
+  if (input.toggleStyle) flags |= IN.STYLE;
+  if (input.toggleMenu) flags |= IN.MENU;
   input.toggleStyle = input.toggleMenu = false;
-  if (M._wh_hud_frame(touching ? 1 : 0, x | 0, y | 0, style ? 1 : 0, menu ? 1 : 0)) {
-    const img = new ImageData(new Uint8ClampedArray(M.HEAPU8.buffer, M._wh_hud_rgba(), HUD_W * HUD_H * 4), HUD_W, HUD_H);
+  const did = M._pa_frame(buttons, flags, t ? t.x | 0 : 0, t ? t.y | 0 : 0, 0, 0);
+  if (did & FRAME.HUD) {
+    const img = new ImageData(new Uint8ClampedArray(M.HEAPU8.buffer, M._pa_hud_rgba(), hud.w * hud.h * 4), hud.w, hud.h);
     game.hudCtx.putImageData(img, 0, 0);
   }
-  handleActions(M._wh_hud_actions());
+  hud.drawing = true; // a request may change the layout: no drawing from inside this frame
+  try { handleRequests(M._pa_requests()); } finally { hud.drawing = false; }
+  return did;
 }
 
-function hudNow() {
-  const t = input.hudTouch;
-  hudFrame(!!t, t ? t.x : 0, t ? t.y : 0);
-}
+/* A touch on the map screen between frames: so that even the shortest tap is seen. */
+function hudNow() { frame(false); }
 
 function drawGame() {
-  const w = M._wh_video_w(), h = M._wh_video_h();
+  const w = M._pa_video_w(), h = M._pa_video_h();
   if (!w || !h) return;
   const c = $('game');
   if (c.width !== w || c.height !== h) { c.width = w; c.height = h; layout(); }
-  game.gameCtx.putImageData(new ImageData(new Uint8ClampedArray(M.HEAPU8.buffer, M._wh_video(), w * h * 4), w, h), 0, 0);
+  game.gameCtx.putImageData(new ImageData(new Uint8ClampedArray(M.HEAPU8.buffer, M._pa_video_rgba(), w * h * 4), w, h), 0, 0);
 }
 
 function runFrame() {
   pollGamepads();
-  const buttons = clean(input.keys | input.touch | input.pad);
+  const buttons = M._pa_clean_buttons(input.keys | input.touch | input.pad);
   const t0 = performance.now();
-  const fresh = M._wh_run(buttons);
+  const did = frame(true, buttons);
   game.emuMs += performance.now() - t0;
-  audio.push(M._wh_audio(), M._wh_audio_take());
-  const t = input.hudTouch;
-  hudFrame(!!t, t ? t.x : 0, t ? t.y : 0);
-  sramTick();
-  if (M._wh_want_fog_flush()) saveFog();
+  audio.push();
   game.framesRun++;
-  return fresh;
-}
-
-function clean(mask) {
-  // opposite directions at once confuse some games
-  if ((mask & BTN.UP) && (mask & BTN.DOWN)) mask &= ~(BTN.UP | BTN.DOWN);
-  if ((mask & BTN.LEFT) && (mask & BTN.RIGHT)) mask &= ~(BTN.LEFT | BTN.RIGHT);
-  return mask;
+  return (did & FRAME.VIDEO) !== 0;
 }
 
 function loop(now) {
@@ -593,106 +649,35 @@ function loop(now) {
 function status(now) {
   const secs = (now - game.statusStart) / 1000;
   const fps = game.framesRun / Math.max(secs, 0.001);
-  setText(TEXT.DIAG1, `Emulation ${(game.emuMs / Math.max(1, game.framesRun)).toFixed(1)} ms/frame, ${fps.toFixed(0)} fps. Save: ${game.sramStatus}`);
-  setText(TEXT.DIAG2, audio.running()
+  const sound = audio.running()
     ? `Sound ${audio.ctx.sampleRate} Hz, ${audio.queuedMs().toFixed(0)} ms queued, ${audio.underruns} gaps`
-    : 'Sound off: tap the screen or press a key to turn it on');
+    : 'Sound off: tap the screen or press a key to turn it on';
+  withString(sound, p => M._pa_status(game.emuMs / Math.max(1, game.framesRun), fps, p));
   game.statusFrames = 0; game.framesRun = 0; game.emuMs = 0; game.statusStart = now;
 }
 
-/* ---- battery save: written about a second after the game stops changing it ---- */
+/* ---- saves: the session writes them (the battery save about a second after the game stops
+ * changing it, the explored map on a change of map); on the way out, everything now ---- */
 
-function sramBytes() { return new Uint8Array(M.HEAPU8.buffer, M._wh_sram(), game.sramSize).slice(); }
-
-function sramTick() {
-  if (!game.sramSize) return;
-  game.frame++;
-  if (game.frame % 15 === 0) {
-    const sum = M._wh_sram_checksum();
-    if (sum !== game.sramSeen) { game.sramSeen = sum; game.sramChanged = game.frame; }
-  }
-  if (game.sramSeen !== game.sramSaved && game.frame - game.sramChanged >= 60) saveSram();
-}
-
-async function saveSram() {
-  if (!game.sramSize) return;
-  const sum = M._wh_sram_checksum();
-  if (sum === game.sramSaved) return;
-  game.sramSaved = sum;
-  try {
-    await store.set('psii.srm', sramBytes());
-    game.sramStatus = `saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
-  } catch (e) {
-    game.sramSaved = 0;
-    game.sramStatus = 'save FAILED';
-    toast('Could not save the game in this browser: is its storage full?', 5000);
-  }
-}
-
-async function saveFog() {
-  const cap = M._wh_fog_max_size();
-  const buf = M._malloc(cap);
-  const n = withBytes(romTag, tag => M._wh_fog_save(buf, cap, tag));
-  const data = new Uint8Array(M.HEAPU8.buffer, buf, n).slice();
-  M._free(buf);
-  if (n) await store.set('psii.map', data);
-}
-
-function loadFog(data) {
-  return withBytes(data, (p, n) => withBytes(romTag, tag => M._wh_fog_load(p, n, tag))) === 0;
-}
+function sramBytes() { return M.HEAPU8.slice(M._pa_sram(), M._pa_sram() + M._pa_sram_size()); }
 
 function notesText() {
-  const cap = M._wh_notes_max_size();
+  const cap = M._pa_notes_max_size();
   const buf = M._malloc(cap);
-  const n = M._wh_notes_save(buf, cap);
+  const n = M._pa_notes_save(buf, cap);
   const text = new TextDecoder().decode(new Uint8Array(M.HEAPU8.buffer, buf, n));
   M._free(buf);
   return text;
 }
 
-async function saveNotes() { await store.set('notes.txt', notesText()); }
-
-function loadNotes(text) {
-  const bytes = new TextEncoder().encode(text);
-  withBytes(bytes, (p, n) => M._wh_notes_load(p, n));
-}
-
-async function flushAll() {
-  if (!game.running) return;
-  await Promise.all([saveSram(), M._wh_fog_dirty() ? saveFog() : null]);
+function flushAll() {
+  if (game.running) M._pa_flush();
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { flushAll(); input.keys = 0; }
   else { game.last = 0; audio.resync(); }
 });
 window.addEventListener('pagehide', () => flushAll());
-
-/* ---- save states ---- */
-
-async function stateSave() {
-  const size = M._wh_state_size();
-  const buf = M._malloc(size);
-  const ok = M._wh_state_save(buf, size) === 0;
-  const data = new Uint8Array(M.HEAPU8.buffer, buf, size).slice();
-  M._free(buf);
-  if (ok) await store.set('psii.state', data);
-  setText(TEXT.STATE, `${ok ? 'saved' : 'save failed'} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-  toast(ok ? 'State saved' : 'Saving the state failed');
-}
-
-/* Loading a state never touches the battery save: states carry a copy of save RAM, which
- * would otherwise roll back in-game saves made since the state. */
-async function stateLoad() {
-  const data = await store.get('psii.state');
-  if (!data) { setText(TEXT.STATE, 'no state saved yet'); toast('No state saved yet'); return; }
-  const keep = sramBytes();
-  const ok = withBytes(data, (p, n) => M._wh_state_load(p, n)) === 0;
-  M.HEAPU8.set(keep, M._wh_sram());
-  audio.resync();
-  setText(TEXT.STATE, `${ok ? 'loaded' : 'load failed'} ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-  toast(ok ? 'State loaded' : 'Loading the state failed');
-}
 
 function cyclePicture() {
   settings.picture = PICTURES[(PICTURES.indexOf(settings.picture) + 1) % PICTURES.length];
@@ -704,25 +689,24 @@ function cyclePicture() {
 
 function saveSettings() { store.set('settings', settings); }
 
-/* ---- what the map screen asks for ---- */
+/* ---- what the session asks for ---- */
 
-function handleActions(act) {
-  if (!act) return;
-  if (act & ACT.CYCLE_SCALE) cyclePicture();
-  if (act & ACT.SETTINGS_CHANGED) { settings.style = M._wh_hud_style(); saveSettings(); }
-  if (act & ACT.SAVE_STATE) stateSave();
-  if (act & ACT.LOAD_STATE) stateLoad();
-  if (act & ACT.IMPORT_SAVE) $('file-import').click();
-  if (act & ACT.NOTE_INPUT) openNoteEditor();
-  if (act & ACT.NOTES_CHANGED) saveNotes();
-  if (act & ACT.QUIT) openFiles();
+function handleRequests(req) {
+  if (!req) return;
+  if (req & REQ.CYCLE_SCALE) cyclePicture();
+  if (req & REQ.SETTINGS) { settings.style = M._pa_hud_style(); saveSettings(); }
+  if (req & REQ.AUDIO_RESYNC) audio.resync();
+  if (req & REQ.NOTICE) toast(M.UTF8ToString(M._pa_notice()));
+  if (req & REQ.IMPORT_SAVE) $('file-import').click();
+  if (req & REQ.NOTE_INPUT) openNoteEditor();
+  if (req & REQ.QUIT) openFiles();
 }
 
 /* ---- the note keyboard ---- */
 
 function openNoteEditor() {
   const buf = M._malloc(256), isNew = M._malloc(4);
-  const wanted = M._wh_note_request(buf, 256, isNew);
+  const wanted = M._pa_note_request(buf, 256, isNew);
   const initial = M.UTF8ToString(buf), fresh = new Int32Array(M.HEAPU8.buffer, isNew, 1)[0];
   M._free(buf); M._free(isNew);
   if (!wanted) return;
@@ -738,15 +722,8 @@ function openNoteEditor() {
 
 function closeNoteEditor(save) {
   const text = $('note-text').value.trim();
-  let changed;
-  if (save && text) {
-    const p = cstr(text);
-    changed = M._wh_note_input(p);
-    M._free(p);
-  } else {
-    changed = M._wh_note_input(0);
-  }
-  if (changed) saveNotes();
+  if (save && text) withString(text, p => M._pa_note_input(p)); // the session saves the notes
+  else M._pa_note_input(0);
   $('sheet-note').hidden = true;
   $('note-text').blur();
   game.paused = false;
@@ -762,24 +739,20 @@ $('note-cancel').addEventListener('click', () => closeNoteEditor(false));
 
 /* ---- importing files ---- */
 
-async function importBatterySave(name, raw) {
-  const out = M._malloc(game.sramSize), msg = M._malloc(112);
-  const ok = withBytes(raw, (p, n) => M._wh_sram_convert(p, n, out, game.sramSize, msg, 112));
-  const message = M.UTF8ToString(msg);
-  const data = new Uint8Array(M.HEAPU8.buffer, out, game.sramSize).slice();
-  M._free(out); M._free(msg);
-  if (!ok) { alert(`Can't use ${name}: ${message}`); return; }
-  if (!confirm(`Use ${name}?\n\n${message}.\n\nYour current battery save is kept as a backup, and the game restarts: choose Continue.`)) return;
-  await saveSram();
-  const old = await store.get('psii.srm');
-  if (old) await store.set(`psii-before-import-${stamp()}.srm`, old);
-  await store.set('psii.srm', data);
-  M.HEAPU8.set(data, M._wh_sram());
-  game.sramSaved = game.sramSeen = M._wh_sram_checksum();
-  game.sramStatus = 'imported';
-  M._wh_reset();
-  audio.resync();
-  toast('Battery save imported: choose Continue');
+/* The session checks the file, keeps the current battery save as a backup, installs the
+ * new one and restarts the game (psii_import_check / psii_import_apply). */
+function importBatterySave(name, raw) {
+  const msg = M._malloc(160);
+  try {
+    const ok = withBytes(raw, (p, n) => M._pa_import_check(p, n, msg, 160));
+    const message = M.UTF8ToString(msg);
+    if (!ok) { alert(`Can't use ${name}: ${message}`); return; }
+    if (!confirm(`Use ${name}?\n\n${message}.\n\nYour current battery save is kept as a backup, and the game restarts: choose Continue.`)) return;
+    if (!M._pa_import_apply(msg, 160)) alert(M.UTF8ToString(msg));
+    handleRequests(M._pa_requests());
+  } finally {
+    M._free(msg);
+  }
 }
 
 $('file-import').addEventListener('change', async e => {
@@ -789,16 +762,15 @@ $('file-import').addEventListener('change', async e => {
   const raw = await readFile(file);
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.map')) {
-    if (loadFog(raw)) { await saveFog(); toast('Explored map added'); }
+    if (withBytes(raw, (p, n) => M._pa_fog_import(p, n))) toast('Explored map added');
     else alert(`${file.name} is not an explored map for this ROM.`);
   } else if (lower.endsWith('.txt')) {
     if (confirm(`Replace your notes with the ones in ${file.name}?`)) {
-      loadNotes(new TextDecoder().decode(raw));
-      await saveNotes();
-      toast(`${M._wh_notes_count()} notes loaded`);
+      withBytes(raw, (p, n) => M._pa_notes_load(p, n));
+      toast(`${M._pa_notes_count()} notes loaded`);
     }
   } else {
-    await importBatterySave(file.name, raw);
+    importBatterySave(file.name, raw);
   }
 });
 
@@ -823,7 +795,7 @@ function openFiles() {
   $('files-rom').textContent = !game.rom ? '' : `${game.rom.fileName}: ${game.rom.name}` +
     (game.rom.builtFrom ? `. Built from ${game.rom.builtFrom} with FlamePurge's PSII Improvement patches ` +
       '(and this project\'s 0.75x encounters, 1.25x rewards).' : '');
-  $('files-sram').textContent = game.sramStatus;
+  $('files-sram').textContent = M.UTF8ToString(M._pa_sram_status());
   $('files-install').textContent = installHint();
   $('files-version').textContent = `PSII Web ${VERSION}`;
   $('files-fullscreen-section').hidden = !document.fullscreenEnabled || standalone();
@@ -847,10 +819,10 @@ $('files-fullscreen').addEventListener('click', () => {
 });
 for (const b of document.querySelectorAll('[data-export]')) {
   b.addEventListener('click', async () => {
-    await flushAll();
+    flushAll();
     const name = b.dataset.export;
-    let data = name === 'notes.txt' ? notesText() : await store.get(name);
-    if (name === 'psii.srm' && game.sramSize) data = sramBytes();
+    let data = name === 'notes.txt' ? notesText() : store.files.get(name);
+    if (name === 'psii.srm' && M._pa_sram_size()) data = sramBytes();
     if (!data) { toast(`There is no ${name} yet`); return; }
     await exportFile(name, data, name.endsWith('.txt') ? 'text/plain' : 'application/octet-stream');
   });
@@ -904,10 +876,29 @@ function askForRom(problem = '') {
 const EXPECTED_FILE = 'Phantasy Star II fixed (0.75x encounters, 1.25x rewards).md';
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-function patchFirstStep(data) { return withBytes(data, (p, n) => M._wh_patch_first_step(p, n)); }
+function patchFirstStep(data) { return withBytes(data, (p, n) => M._pa_rom_patch_step(p, n)); }
 function patchInfo(i) {
-  return { file: M.UTF8ToString(M._wh_patch_info(i, 0)), what: M.UTF8ToString(M._wh_patch_info(i, 1)),
-    who: M.UTF8ToString(M._wh_patch_info(i, 2)) };
+  return { file: M.UTF8ToString(M._pa_patch_info(i, 0)), what: M.UTF8ToString(M._pa_patch_info(i, 1)),
+    who: M.UTF8ToString(M._pa_patch_info(i, 2)) };
+}
+
+/* What to say before building it, shared with the other versions (rom_patch_offer_text):
+ * paragraphs, the list of patches, and a link to FlamePurge's readme. */
+function patchOfferHtml(step) {
+  const out = M._malloc(2048);
+  const text = withString('PSII Web', app => withString('the new one is kept in this browser', w => {
+    M._pa_patch_offer_text(step, app, w, out, 2048);
+    return M.UTF8ToString(out);
+  }));
+  M._free(out);
+  const readme = M.UTF8ToString(M._pa_patch_readme());
+  return text.trim().split('\n\n').map(par => {
+    const lines = par.split('\n');
+    const items = lines.filter(l => l.startsWith('- ')).map(l => `<li>${esc(l.slice(2))}</li>`).join('');
+    const prose = lines.filter(l => !l.startsWith('- ')).map(esc).join(' ')
+      .replace(esc(readme), `<a href="patches/${readme}" target="_blank" rel="noopener">${esc(readme)}</a>`);
+    return (prose ? `<p${items ? '' : ' class="hint"'}>${prose}</p>` : '') + (items ? `<ul>${items}</ul>` : '');
+  }).join('\n');
 }
 
 /* Builds the ROM this app is made for from an earlier build (the original Rev A, or an
@@ -919,13 +910,13 @@ async function buildRom(data, step, progress) {
   try {
     M.HEAPU8.set(data, rom);
     new Uint32Array(M.HEAPU8.buffer, sizePtr, 1)[0] = data.length;
-    for (let i = step; i < M._wh_patch_steps(); i++) {
+    for (let i = step; i < M._pa_patch_steps(); i++) {
       const info = patchInfo(i);
       progress(`${info.what}, by ${info.who}...`);
       const res = await fetch(`patches/${info.file}`);
       if (!res.ok) throw new Error(`Could not download the patch ${info.file} (are you online?).`);
       const ips = new Uint8Array(await res.arrayBuffer());
-      const ok = withBytes(ips, (p, n) => M._wh_patch_apply(i, rom, sizePtr, cap, p, n, msg, 256));
+      const ok = withBytes(ips, (p, n) => M._pa_patch_apply(i, rom, sizePtr, cap, p, n, msg, 256));
       if (!ok) throw new Error(M.UTF8ToString(msg));
     }
     const size = new Uint32Array(M.HEAPU8.buffer, sizePtr, 1)[0];
@@ -943,18 +934,8 @@ async function buildRom(data, step, progress) {
 function offerPatch(fileName, data, id) {
   const step = patchFirstStep(data);
   if (id.expected || step < 0) return Promise.resolve({ fileName, data, ...id });
-  const steps = [];
-  for (let i = step; i < M._wh_patch_steps(); i++) steps.push(patchInfo(i));
-  const flame = steps.some(s => s.who === 'FlamePurge');
   startScreen(`<p><b>Found:</b> ${esc(id.name)} <span class="hint">(${esc(fileName)})</span></p>
-    <p>This app is made for PSII Improvement, a fan-made update of Phantasy Star II. It can build it from
-    your ROM now. Your file is not changed.</p>
-    <p>The patches, in order:</p>
-    <ul>${steps.map(s => `<li>${esc(s.what)}, by ${esc(s.who)}</li>`).join('')}</ul>
-    ${flame ? `<p class="hint">The patches by FlamePurge are FlamePurge's work, with contributions from others
-    credited in <a href="patches/PSII_Improvement_v45.txt" target="_blank" rel="noopener">its readme</a>.
-    The author of PSII Web did not make them; they come with this app unmodified, as FlamePurge's terms
-    allow for non-commercial use.</p>` : ''}
+    ${patchOfferHtml(step)}
     <p class="hint" id="patch-status"></p>
     <div class="row buttons"><button class="secondary" id="patch-skip">Play this ROM as it is</button>
     <button id="patch-build">Build and play</button></div>`);
@@ -1004,39 +985,20 @@ $('file-rom').addEventListener('change', async e => {
 
 async function startGame(rom) {
   game.rom = rom;
-  M.FS.mkdir('/data');
-  M.FS.writeFile('/rom.md', rom.data);
-  const p = cstr('/rom.md');
-  const rc = M._wh_open(p, rom.improvement ? 1 : 0);
-  M._free(p);
+  // the browser's texts for the HUD, then the session: it loads the battery save, the
+  // explored map and the notes through the storage functions
+  withString('PSII Web', p => M._pa_config_text(CONFIG.APP_NAME, p));
+  withString(HELP.join('\n'), p => M._pa_config_text(CONFIG.HELP, p));
+  withString('Game picture', p => M._pa_config_text(CONFIG.SCALE_LABEL, p));
+  withString('Files and settings', p => M._pa_config_text(CONFIG.QUIT_LABEL, p));
+  await store.preload();
+  const rc = withBytes(rom.data, (rp, n) => withString(rom.fileName || 'rom.md', np => M._pa_open(rp, n, np)));
   if (rc !== 0) { askForRom(`The emulator could not start this ROM (error ${rc}).`); return; }
-  romTag = new Uint8Array(8);
-  withBytes(rom.data, (rp, n) => {
-    const t = M._malloc(8);
-    M._wh_rom_tag(rp, n, t);
-    romTag.set(new Uint8Array(M.HEAPU8.buffer, t, 8));
-    M._free(t);
-  });
-
-  // the core reports the save size only before its first frame
-  game.sramSize = M._wh_sram_size();
-  const srm = await store.get('psii.srm');
-  if (srm && srm.length === game.sramSize) {
-    M.HEAPU8.set(srm, M._wh_sram());
-    game.sramStatus = 'loaded';
-  }
-  game.sramSaved = game.sramSeen = M._wh_sram_checksum();
-  const fog = await store.get('psii.map');
-  if (fog && !loadFog(fog)) console.warn('explored map ignored (other ROM or damaged)');
-  const notes = await store.get('notes.txt');
-  if (notes) loadNotes(notes);
-  M._wh_hud_set_style(settings.style ? 1 : 0);
+  M._pa_layout(hud.w, hud.h, hud.s);
+  M._pa_hud_set_style(settings.style ? 1 : 0);
   setText(TEXT.SCALE, settings.picture);
   setText(TEXT.STATE, '');
-  if (!rom.expected) setText(TEXT.DIAG2, `ROM: ${rom.name}`);
-  audio.coreRate = M._wh_sample_rate();
-
-  game.fps = M._wh_fps() || 60;
+  game.fps = M._pa_fps() || 60;
   game.gameCtx = $('game').getContext('2d');
   game.hudCtx = $('hud').getContext('2d');
   game.running = true;
@@ -1060,7 +1022,8 @@ async function main() {
     return;
   }
   M = await createPsii({ printErr: s => console.warn(s) });
-  window.psii = { M, game, store, input, pad, get settings() { return settings; } }; // for debugging and tests
+  connectStorage();
+  window.psii = { M, game, store, input, pad, hud, get settings() { return settings; } }; // for debugging and tests
   requestAnimationFrame(loop);
   const rom = await store.get('rom');
   const id = rom && identify(rom.data);

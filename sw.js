@@ -1,7 +1,7 @@
 /* PSII Web service worker: keeps the app on the device so it starts offline, like an
  * installed app. Each build has its own cache (the version is filled in by web/Makefile);
  * a new build is fetched in the background and used from the next start. */
-const CACHE = 'psii-web-14f44bf-202611301540';
+const CACHE = 'psii-web-5d6bafe-202612091637';
 const FILES = ['./', 'index.html', 'app.css', 'app.js', 'audio-worklet.js', 'psii.js', 'psii.wasm',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
   'icons/apple-touch-icon.png'];
