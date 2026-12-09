@@ -12,10 +12,11 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="PSII">
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icons/icon-192.png">
-<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="stylesheet" href="app.css">
+<!-- ?rev=: the build's version (web/Makefile), so a new build never gets an old cached file -->
+<link rel="manifest" href="manifest.webmanifest?rev=549c9a8-202612091654">
+<link rel="icon" href="icons/icon-192.png?rev=549c9a8-202612091654">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png?rev=549c9a8-202612091654">
+<link rel="stylesheet" href="app.css?rev=549c9a8-202612091654">
 </head>
 <body>
 <div id="app">
@@ -32,7 +33,7 @@
 
 <div id="sheet-start" class="sheet">
   <div class="card">
-    <img src="icons/icon-192.png" alt="" class="logo">
+    <img src="icons/icon-192.png?rev=549c9a8-202612091654" alt="" class="logo">
     <h1>PSII Web</h1>
     <p class="lead">Phantasy Star II in your browser, with a live map and your party beside the game.</p>
     <div id="start-body"><p>Loading...</p></div>
@@ -99,7 +100,7 @@
 <div id="toast" hidden></div>
 <input type="file" id="file-rom" hidden>
 <input type="file" id="file-import" hidden>
-<script src="psii.js"></script>
-<script src="app.js"></script>
+<script src="psii.js?rev=549c9a8-202612091654"></script>
+<script src="app.js?rev=549c9a8-202612091654"></script>
 </body>
 </html>

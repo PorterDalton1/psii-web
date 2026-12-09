@@ -11,7 +11,7 @@
  */
 'use strict';
 
-const VERSION = '5d6bafe-202612091637';
+const VERSION = '549c9a8-202612091654';
 
 // libretro joypad bits; PicoDrive maps Y -> Mega Drive A, B -> B, A -> C
 const BTN = { B: 1 << 0, Y: 1 << 1, START: 1 << 3, UP: 1 << 4, DOWN: 1 << 5, LEFT: 1 << 6, RIGHT: 1 << 7, A: 1 << 8 };
@@ -212,7 +212,7 @@ const audio = {
     this.gain.connect(ctx.destination);
     if (ctx.audioWorklet && window.isSecureContext) {
       try {
-        await ctx.audioWorklet.addModule('audio-worklet.js');
+        await ctx.audioWorklet.addModule(`audio-worklet.js?rev=${VERSION}`);
         this.node = new AudioWorkletNode(ctx, 'psii-audio', { outputChannelCount: [2] });
         this.node.port.onmessage = e => { this.queuedFrames = e.data.queued; this.underruns = e.data.underruns; };
         this.node.port.postMessage({ target: Math.round(ctx.sampleRate * this.targetMs / 1000) });
@@ -1021,7 +1021,7 @@ async function main() {
     startScreen('<p class="error">This browser does not let the page keep files (private browsing?), so games could not be saved.</p>');
     return;
   }
-  M = await createPsii({ printErr: s => console.warn(s) });
+  M = await createPsii({ printErr: s => console.warn(s), locateFile: (f, dir) => `${dir}${f}?rev=${VERSION}` });
   connectStorage();
   window.psii = { M, game, store, input, pad, hud, get settings() { return settings; } }; // for debugging and tests
   requestAnimationFrame(loop);
